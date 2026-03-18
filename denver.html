@@ -1,0 +1,315 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  onAuthStateChanged, 
+  signInAnonymously, 
+  signInWithCustomToken,
+  signOut 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  onSnapshot, 
+  query, 
+  updateDoc, 
+  addDoc,
+  serverTimestamp 
+} from 'firebase/firestore';
+import { 
+  MapPin, ShieldCheck, Store, User, Search, Star, CreditCard, 
+  LayoutDashboard, LogOut, Settings, Navigation, CheckCircle2, 
+  Clock, MessageCircle, AlertTriangle, ExternalLink, Zap, Lock
+} from 'lucide-react';
+
+// --- Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'emalahleni-paystack-pro';
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [userProfile, setUserProfile] = useState(null);
+  const [view, setView] = useState('landing');
+  const [loading, setLoading] = useState(true);
+  const [companies, setCompanies] = useState([]);
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [paymentSuccess, setPaymentSuccess] = useState(false);
+
+  // --- 1. Auth & Data Listeners ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth initialization error:", err);
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, async (u) => {
+      if (u) {
+        // Guarded fetch for user profile
+        const docRef = doc(db, 'artifacts', appId, 'users', u.uid, 'profile', 'data');
+        try {
+          const snap = await getDoc(docRef);
+          setUserProfile(snap.exists() ? snap.data() : null);
+        } catch (e) {
+          console.error("Profile fetch error:", e);
+        }
+        setUser(u);
+      } else {
+        setUser(null);
+        setUserProfile(null);
+      }
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Rule 3: Auth Before Queries - Listeners moved to a guarded useEffect
+  useEffect(() => {
+    // Only start listening if user is authenticated to prevent permission-denied errors
+    if (!user) return;
+
+    const companiesRef = collection(db, 'artifacts', appId, 'public', 'data', 'companies');
+    
+    const unsub = onSnapshot(companiesRef, 
+      (s) => {
+        setCompanies(s.docs.map(d => ({ id: d.id, ...d.data() })));
+      },
+      (error) => {
+        console.error("Firestore snapshot error:", error);
+      }
+    );
+
+    return () => unsub();
+  }, [user]);
+
+  // --- 2. The Webhook Logic (Logic Simulation) ---
+  const simulatePaystackWebhook = async (companyId) => {
+    if (!user) return;
+    setIsProcessingPayment(true);
+    
+    await new Promise(resolve => setTimeout(resolve, 2000));
+
+    const newExpiry = new Date();
+    newExpiry.setDate(newExpiry.getDate() + 30);
+
+    const companyRef = doc(db, 'artifacts', appId, 'public', 'data', 'companies', companyId);
+    
+    try {
+      await updateDoc(companyRef, {
+        isActive: true,
+        expiryDate: newExpiry.toISOString().split('T')[0],
+        lastPaymentRef: `PAY-${Math.random().toString(36).toUpperCase().substring(2, 10)}`,
+        updatedAt: serverTimestamp()
+      });
+      
+      setPaymentSuccess(true);
+      setTimeout(() => setPaymentSuccess(false), 5000);
+    } catch (err) {
+      console.error("Webhook Update Error:", err);
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
+  const handleLogin = async (role) => {
+    if (!auth.currentUser) return;
+    setLoading(true);
+    try {
+      const profile = {
+        uid: auth.currentUser.uid,
+        role: role,
+        name: role.toUpperCase(),
+        email: `${role}@emalahleni.com`
+      };
+      // Rule 1: Strict Paths
+      await setDoc(doc(db, 'artifacts', appId, 'users', auth.currentUser.uid, 'profile', 'data'), profile);
+      setUserProfile(profile);
+    } catch (e) {
+      console.error("Login setDoc error:", e);
+    }
+    setLoading(false);
+  };
+
+  // --- View: Company Dashboard ---
+  const CompanyDashboard = () => {
+    const myCompany = companies.find(c => c.ownerId === user?.uid);
+    const isExpired = myCompany && new Date(myCompany.expiryDate) < new Date();
+
+    const createListing = async () => {
+      if (!user) return;
+      try {
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'companies'), {
+          name: "My Emalahleni Service",
+          ownerId: user.uid,
+          isActive: false,
+          expiryDate: new Date().toISOString().split('T')[0],
+          price: 150,
+          whatsapp: "27810000000",
+          createdAt: serverTimestamp()
+        });
+      } catch (e) {
+        console.error("Error creating listing:", e);
+      }
+    };
+
+    return (
+      <div className="max-w-4xl mx-auto p-8">
+        <div className="flex justify-between items-center mb-10">
+          <div>
+            <h1 className="text-3xl font-black">Business Portal</h1>
+            <p className="text-slate-400">Manage your R20 Subscription Gate</p>
+          </div>
+          <button onClick={() => signOut(auth)} className="p-2 text-slate-400 hover:text-red-500"><LogOut/></button>
+        </div>
+
+        {!myCompany ? (
+          <div className="bg-white border-2 border-dashed rounded-[2.5rem] p-12 text-center space-y-4">
+            <div className="w-16 h-16 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto text-slate-400"><Store/></div>
+            <h2 className="text-xl font-bold">No Active Listing</h2>
+            <p className="text-slate-500 max-w-xs mx-auto text-sm">Create your business listing and pay the R20 fee to start appearing in local searches.</p>
+            <button 
+              onClick={createListing}
+              className="px-8 py-3 bg-indigo-600 text-white font-bold rounded-xl shadow-lg shadow-indigo-200"
+            >
+              Setup Listing
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+            <div className="bg-white p-8 rounded-[2rem] border shadow-sm">
+              <h3 className="font-black text-lg mb-4">Live Status</h3>
+              <div className={`p-6 rounded-2xl flex items-center gap-4 ${myCompany.isActive && !isExpired ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
+                {myCompany.isActive && !isExpired ? <CheckCircle2 size={32}/> : <AlertTriangle size={32}/>}
+                <div>
+                  <p className="font-black uppercase text-xs tracking-widest">Visibility</p>
+                  <p className="text-xl font-black">{myCompany.isActive && !isExpired ? 'VISIBLE' : 'HIDDEN'}</p>
+                </div>
+              </div>
+              <div className="mt-6 space-y-2">
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-400">Business Name</span>
+                  <span className="font-bold">{myCompany.name}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-slate-400">Valid Until</span>
+                  <span className={`font-bold ${isExpired ? 'text-red-500' : ''}`}>{myCompany.expiryDate}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-slate-900 p-8 rounded-[2rem] text-white shadow-2xl relative overflow-hidden">
+              <div className="absolute top-0 right-0 p-4 opacity-10"><Zap size={80}/></div>
+              <h3 className="font-black text-lg mb-2">Renewal Hub</h3>
+              <p className="text-slate-400 text-sm mb-6">Automated processing via Paystack South Africa</p>
+              
+              <div className="bg-white/10 p-4 rounded-2xl mb-8">
+                <div className="flex justify-between items-center">
+                  <span className="text-xs uppercase font-black text-indigo-300">Monthly Fee</span>
+                  <span className="text-2xl font-black text-white">R20.00</span>
+                </div>
+              </div>
+
+              {paymentSuccess && (
+                <div className="mb-4 p-3 bg-green-500/20 border border-green-500/50 rounded-xl text-green-400 text-xs font-bold flex items-center gap-2 animate-bounce">
+                  <CheckCircle2 size={16}/> Payment Verified! Listing Extended.
+                </div>
+              )}
+
+              <button 
+                onClick={() => simulatePaystackWebhook(myCompany.id)}
+                disabled={isProcessingPayment}
+                className="w-full py-4 bg-indigo-500 hover:bg-indigo-400 text-white font-black rounded-2xl shadow-xl shadow-indigo-500/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {isProcessingPayment ? (
+                  <><Clock className="animate-spin" size={18}/> Verifying Transaction...</>
+                ) : (
+                  <><ExternalLink size={18}/> Pay R20 Now</>
+                )}
+              </button>
+              
+              <div className="mt-4 flex items-center justify-center gap-2 text-[10px] text-slate-500 uppercase font-black tracking-widest">
+                <Lock size={10}/> Secured by Paystack Webhooks
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const Landing = () => (
+    <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
+      <h1 className="text-6xl font-black text-white mb-4 tracking-tighter">EMALAHLENI<br/><span className="text-indigo-500 text-4xl">PAYSTACK GATEWAY</span></h1>
+      <p className="text-slate-400 mb-10 max-w-sm">Testing the automated R20 monthly subscription webhook logic.</p>
+      <div className="flex gap-4">
+        <button onClick={() => handleLogin('company_admin')} className="px-8 py-4 bg-white text-slate-950 font-black rounded-2xl transition-transform active:scale-95">Enter Tenant Portal</button>
+        <button onClick={() => handleLogin('super_admin')} className="px-8 py-4 bg-slate-800 text-white font-black rounded-2xl transition-transform active:scale-95">System Audit</button>
+      </div>
+    </div>
+  );
+
+  const AdminDashboard = () => (
+    <div className="max-w-4xl mx-auto p-8">
+      <h1 className="text-3xl font-black mb-8">Financial Audit</h1>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+        <div className="bg-white p-6 rounded-3xl border shadow-sm">
+          <p className="text-xs font-black text-slate-400 uppercase">Total Revenue</p>
+          <p className="text-3xl font-black text-indigo-600">R{companies.length * 20}</p>
+        </div>
+        <div className="bg-white p-6 rounded-3xl border shadow-sm">
+          <p className="text-xs font-black text-slate-400 uppercase">Active Threads</p>
+          <p className="text-3xl font-black">{companies.filter(c => c.isActive).length}</p>
+        </div>
+      </div>
+      <div className="bg-white rounded-3xl border overflow-hidden">
+        <table className="w-full text-left">
+          <thead className="bg-slate-50 text-[10px] font-black uppercase text-slate-400">
+            <tr>
+              <th className="p-4">Company</th>
+              <th className="p-4">Expiry Date</th>
+              <th className="p-4">Payment Ref</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y text-sm">
+            {companies.map(c => (
+              <tr key={c.id}>
+                <td className="p-4 font-bold">{c.name}</td>
+                <td className="p-4">{c.expiryDate}</td>
+                <td className="p-4 font-mono text-xs text-slate-400">{c.lastPaymentRef || '---'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button onClick={() => signOut(auth)} className="mt-8 text-slate-400 font-bold hover:text-red-500">Sign Out</button>
+    </div>
+  );
+
+  if (loading) return (
+    <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+      <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+    </div>
+  );
+
+  if (!userProfile) return <Landing />;
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      {userProfile.role === 'company_admin' ? <CompanyDashboard /> : <AdminDashboard />}
+    </div>
+  );
+}
